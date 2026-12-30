@@ -1,0 +1,238 @@
+---
+- name: Provision Hetzner Cloud server
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    terraform_dir: "{{ playbook_dir }}/../terraform/hetzner"
+    terraform_vars:
+      - location
+      - instance_name
+      - instance_type
+      - ssh_public_key_path
+    inbounds: "{{ (lookup('file', playbook_dir ~ '/../protocols.json') | from_json).protocols }}"
+    proxy_ports:
+      proxy_tcp_ports: "{{ inbounds | selectattr('networks', 'contains', 'tcp') | map(attribute='port') | reject('equalto', 443) | unique | list }}"
+      proxy_udp_ports: "{{ inbounds | selectattr('networks', 'contains', 'udp') | map(attribute='port') | union([8443]) | sort }}"
+  tasks:
+    - name: Require provider tokens
+      ansible.builtin.assert:
+        that:
+          - lookup('env', 'CLOUDFLARE_API_TOKEN') | length > 0
+          - lookup('env', 'HCLOUD_TOKEN') | length > 0
+        fail_msg: "Set HCLOUD_TOKEN and CLOUDFLARE_API_TOKEN."
+        quiet: true
+
+    - name: Load shared settings
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../settings.json"
+        name: global_vars
+
+    - name: Apply terraform configuration
+      cloud.terraform.terraform:
+        project_path: "{{ terraform_dir }}"
+        state: present
+        force_init: true
+        complex_vars: true
+        variables: "{{ global_vars | dict2items | selectattr('key', 'in', terraform_vars) | items2dict | combine(proxy_ports) }}"
+      register: tf_result
+
+    - name: Require terraform server outputs
+      ansible.builtin.assert:
+        that:
+          - tf_result.outputs.public_ip.value | default('') | length > 0
+          - tf_result.outputs.ipv6_address.value | default('') | length > 0
+          - tf_result.outputs.instance_id.value | default('') | length > 0
+        fail_msg: "Terraform did not return public_ip, ipv6_address, and instance_id outputs."
+        quiet: true
+
+    - name: Resolve server addresses from terraform outputs
+      ansible.builtin.set_fact:
+        server_public_ip: "{{ tf_result.outputs.public_ip.value }}"
+        server_ipv6_address: "{{ tf_result.outputs.ipv6_address.value }}"
+        server_instance_id: "{{ tf_result.outputs.instance_id.value }}"
+
+    - name: Wait for SSH over IPv4
+      ansible.builtin.wait_for:
+        host: "{{ server_public_ip }}"
+        port: 22
+        state: started
+        timeout: 5
+      register: ssh_ipv4
+      until: ssh_ipv4.state | default('') == 'started'
+      retries: 30
+      delay: 10
+      failed_when: false
+
+    - name: Wait for SSH over IPv6
+      ansible.builtin.wait_for:
+        host: "{{ server_ipv6_address }}"
+        port: 22
+        state: started
+        timeout: 5
+      register: ssh_ipv6
+      until: ssh_ipv6.state | default('') == 'started'
+      retries: 30
+      delay: 10
+      failed_when: false
+      when: ssh_ipv4.state | default('') != 'started'
+
+    - name: Require one reachable SSH address
+      ansible.builtin.assert:
+        that:
+          - ssh_ipv4.state | default('') == 'started' or ssh_ipv6.state | default('') == 'started'
+        fail_msg: "SSH is unreachable over both public IPv4 and IPv6."
+
+    - name: Add ready server to inventory
+      changed_when: false
+      ansible.builtin.add_host:
+        name: singbox_server
+        groups: ready_server
+        ansible_host: "{{ server_public_ip if ssh_ipv4.state | default('') == 'started' else server_ipv6_address }}"
+        ansible_user: admin
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new"
+        ansible_private_key_file: "{{ global_vars.ssh_public_key_path | regex_replace('\\.pub$', '') | expanduser }}"
+        ansible_python_interpreter: /usr/bin/python3
+        server_public_ip: "{{ server_public_ip }}"
+        server_ipv6_address: "{{ server_ipv6_address }}"
+        instance_id: "{{ server_instance_id }}"
+
+- name: Configure Debian and S-UI
+  hosts: singbox_server
+  become: true
+  gather_facts: false
+  vars:
+    global_vars: "{{ hostvars['localhost'].global_vars }}"
+    panel_hostname: "{{ global_vars.panel_hostname }}"
+    proxy_hostname: "{{ global_vars.proxy_hostname }}"
+    cloudflare_zone: "{{ panel_hostname | regex_replace('^[^.]+\\.', '') }}"
+  post_tasks:
+    - name: Reconcile Cloudflare DNS records
+      delegate_to: localhost
+      become: false
+      tags: [dns]
+      community.general.cloudflare_dns:
+        api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+        zone: "{{ cloudflare_zone }}"
+        record: "{{ item.record }}"
+        type: "{{ item.type }}"
+        value: "{{ item.value }}"
+        ttl: "{{ 1 if item.proxied else 60 }}"
+        proxied: "{{ item.proxied }}"
+        solo: true
+        state: present
+      loop:
+        - record: "{{ global_vars.panel_hostname }}"
+          type: A
+          value: "{{ server_public_ip }}"
+          proxied: true
+        - record: "{{ global_vars.panel_hostname }}"
+          type: AAAA
+          value: "{{ server_ipv6_address }}"
+          proxied: true
+        - record: "{{ global_vars.proxy_hostname }}"
+          type: A
+          value: "{{ server_public_ip }}"
+          proxied: false
+        - record: "{{ global_vars.proxy_hostname }}"
+          type: AAAA
+          value: "{{ server_ipv6_address }}"
+          proxied: false
+
+  tasks:
+    - name: Wait for the cloud-init administrator
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+
+    - name: Wait for Debian initialization
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Read server timezone
+      ansible.builtin.command: timedatectl show --property=Timezone --value
+      register: server_timezone
+      check_mode: false
+      changed_when: false
+
+    - name: Set server timezone
+      ansible.builtin.command:
+        argv: [timedatectl, set-timezone, "{{ global_vars.timezone }}"]
+      when: server_timezone.stdout != global_vars.timezone
+
+    - name: Configure key-only SSH
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/99-key-only.conf
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          AllowAgentForwarding no
+          AllowTcpForwarding yes
+          AllowUsers admin
+          ChallengeResponseAuthentication no
+          ClientAliveCountMax 600
+          ClientAliveInterval 30
+          KbdInteractiveAuthentication no
+          MaxAuthTries 3
+          PasswordAuthentication no
+          PermitEmptyPasswords no
+          PermitRootLogin no
+          PermitUserEnvironment no
+          PubkeyAuthentication yes
+          X11Forwarding no
+      notify: Restart SSH
+
+    - name: Add shell aliases
+      ansible.builtin.blockinfile:
+        path: /home/admin/.bashrc
+        owner: admin
+        group: admin
+        marker: "# {mark} Ansible managed shell aliases"
+        block: |
+          alias ll='ls -alHF'
+          alias ls='command ls -aHF'
+        state: present
+        create: true
+        mode: "0644"
+
+    - name: Install Debian networking tools and Docker
+      ansible.builtin.apt:
+        name: [docker.io, docker-cli, python3-docker, iproute2, procps, kmod, ca-certificates, curl]
+        cache_valid_time: 3600
+        state: present
+
+    - name: Configure only BBR and fair queueing
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-singbox-network.conf
+        mode: "0644"
+        content: |
+          net.ipv4.tcp_congestion_control=bbr
+          net.core.default_qdisc=fq
+      register: singbox_network
+      tags: [network]
+
+    - name: Apply congestion control and queueing
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/99-singbox-network.conf
+      when: singbox_network.changed
+      tags: [network]
+
+    - name: Enable Docker service
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Deploy S-UI
+      block:
+        - ansible.builtin.include_tasks: tasks/sui.yml
+          tags: [sui]
+      always:
+        - ansible.builtin.include_tasks: tasks/artifacts.yml
+
+  handlers:
+    - name: Restart SSH
+      ansible.builtin.systemd:
+        name: ssh
+        daemon_reload: true
+        enabled: true
+        state: restarted

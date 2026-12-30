@@ -1,0 +1,9 @@
+{
+  "timezone": "Europe/Berlin",
+  "instance_name": "singbox",
+  "instance_type": "cx23",
+  "location": "nbg1",
+  "panel_hostname": "panel.example.com",
+  "proxy_hostname": "vpn.example.com",
+  "ssh_public_key_path": "~/.ssh/id_ed25519.pub"
+}

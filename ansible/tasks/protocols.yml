@@ -1,0 +1,82 @@
+---
+- name: Load S-UI protocol provisioning inputs
+  ansible.builtin.set_fact:
+    sui_protocol_api_url: "{{ sui_api_base_url | default(sui_panel_base_url | default('http://127.0.0.1:2095/app/api', true), true) }}"
+    sui_protocol_hostname: "{{ proxy_hostname | default((lookup('file', playbook_dir ~ '/../settings.json') | from_json).proxy_hostname, true) }}"
+    sui_protocol_panel_hostname: "{{ panel_hostname | default((lookup('file', playbook_dir ~ '/../settings.json') | from_json).panel_hostname, true) }}"
+    sui_protocol_subscription_base_url: "https://{{ proxy_hostname }}/sub/{{ subscription_prefix }}/"
+    sui_protocol_subscription_file: "{{ sui_subscription_url_file | default('/root/.config/singbox-server/subscription-url', true) }}"
+  no_log: true
+
+- name: Require S-UI panel credentials
+  ansible.builtin.assert:
+    that:
+      - sui_username is defined
+      - sui_username | string | length > 0
+      - sui_password is defined
+      - sui_password | string | length > 0
+    fail_msg: "Set sui_username and sui_password to the S-UI panel login."
+    quiet: true
+
+- name: Provision S-UI inbounds and bootstrap subscription client
+  become: true
+  block:
+    - name: Create temporary directory for S-UI provisioning
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: sui-protocols-
+      register: sui_protocol_tmp
+      changed_when: false
+
+    - name: Copy S-UI protocol catalog and provisioning helper
+      changed_when: false
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ sui_protocol_tmp.path }}/{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - src: "{{ playbook_dir }}/../protocols.json"
+          dest: protocols.json
+        - src: "{{ playbook_dir }}/files/sui_protocols.py"
+          dest: sui_protocols.py
+        - src: "{{ playbook_dir }}/files/clash.yaml"
+          dest: clash.yaml
+
+    - name: Apply S-UI protocols, bootstrap client and subscription check
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter | default('python3', true) }}"
+          - "{{ sui_protocol_tmp.path }}/sui_protocols.py"
+          - --config
+          - "{{ sui_protocol_tmp.path }}/protocols.json"
+          - --api-url
+          - "{{ sui_protocol_api_url }}"
+          - --api-host
+          - "{{ sui_protocol_panel_hostname }}"
+          - --hostname
+          - "{{ sui_protocol_hostname }}"
+          - --subscription-host
+          - "{{ sui_protocol_hostname }}"
+          - --subscription-file
+          - "{{ sui_protocol_subscription_file }}"
+      environment:
+        SUI_USERNAME: "{{ sui_username }}"
+        SUI_PASSWORD: "{{ sui_password }}"
+        SUI_SUBSCRIPTION_BASE: "{{ sui_protocol_subscription_base_url }}"
+        SUI_TIMEZONE: "{{ global_vars.timezone }}"
+      register: sui_protocols_result
+      changed_when: sui_protocols_result.rc == 0 and (sui_protocols_result.stdout | from_json).changed
+      no_log: true
+  always:
+    - name: Remove temporary S-UI provisioning directory
+      changed_when: false
+      ansible.builtin.file:
+        path: "{{ sui_protocol_tmp.path }}"
+        state: absent
+      become: true
+      when: sui_protocol_tmp is defined and sui_protocol_tmp.path is defined
+
+- name: Show S-UI protocol provisioning summary
+  ansible.builtin.debug:
+    msg: "{{ sui_protocols_result.stdout | from_json }}"
+  when: sui_protocols_result is defined and sui_protocols_result.rc is defined and sui_protocols_result.rc == 0

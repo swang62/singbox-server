@@ -1,0 +1,48 @@
+mixed-port: 7890
+allow-lan: false
+mode: rule
+ipv6: true
+log-level: info
+external-controller: 127.0.0.1:9090
+geodata-mode: true
+geo-auto-update: true
+geo-update-interval: 24
+geox-url:
+  geoip: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
+  geosite: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+tun:
+  enable: true
+  stack: system
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack: ['any:53']
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter: ['*.lan', 'localhost', '*.local']
+  default-nameserver:
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - system
+  nameserver-policy:
+    'geosite:private': system
+    'geosite:cn': https://doh.pub/dns-query
+  direct-nameserver:
+    - https://doh.pub/dns-query
+  direct-nameserver-follow-policy: true
+  nameserver:
+    - 'https://1.1.1.1/dns-query#Proxy'
+  fallback:
+    - 'https://8.8.8.8/dns-query#Proxy'
+    - 'https://9.9.9.9/dns-query#Proxy'
+  fallback-lazy-query: true
+  fallback-filter:
+    geoip: false
+rules:
+  - GEOSITE,private,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,private,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,Proxy

@@ -1,0 +1,386 @@
+---
+- name: Define S-UI controller artifact paths
+  ansible.builtin.set_fact:
+    sui_files_dir: "{{ playbook_dir | dirname }}/files"
+    sui_controller_dir: "{{ playbook_dir | dirname }}/files/sui-controller"
+    sui_login_artifact: "{{ playbook_dir | dirname }}/files/login.json"
+
+- name: Check S-UI controller artifact directory for symlink
+  ansible.builtin.stat:
+    path: "{{ sui_files_dir }}"
+    follow: false
+  delegate_to: localhost
+  become: false
+  register: sui_files_dir_stat
+
+- name: Require S-UI controller artifact directory is not a symlink
+  ansible.builtin.assert:
+    that:
+      - not (sui_files_dir_stat.stat.islnk | default(false))
+    fail_msg: "S-UI controller artifact directory {{ sui_files_dir }} must not be a symlink."
+    quiet: true
+
+- name: Ensure S-UI controller artifact directory exists
+  ansible.builtin.file:
+    path: "{{ sui_files_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: Keep the public subscription path private even for named clients
+  ansible.builtin.set_fact:
+    subscription_prefix: "{{ lookup('password', sui_files_dir + '/subscription-prefix length=32 chars=ascii_lowercase,digits') }}"
+  no_log: true
+
+- name: Provision S-UI TLS certificates and reverse proxy
+  ansible.builtin.import_tasks: tls.yml
+
+- name: Define S-UI deployment settings
+  ansible.builtin.set_fact:
+    sui_image: "alireza7/s-ui@sha256:a613f26c10b6e5a521cacb71b5c663cd404fbbf0f3d97da9e9fca5f738642e07"
+    sui_db_dir: /opt/s-ui/db
+    sui_db_path: /opt/s-ui/db/s-ui.db
+    sui_certs_dir: /opt/s-ui/certs
+    sui_panel_base_url: "http://127.0.0.1:2095/app"
+    sui_sub_base_url: "http://127.0.0.1:2096/sub"
+
+- name: Ensure S-UI persistent database directory exists
+  ansible.builtin.file:
+    path: "{{ sui_db_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Check S-UI controller credential directory for symlink
+  ansible.builtin.stat:
+    path: "{{ sui_controller_dir }}"
+    follow: false
+  delegate_to: localhost
+  become: false
+  register: sui_controller_dir_stat
+
+- name: Require S-UI controller credential directory is not a symlink
+  ansible.builtin.assert:
+    that:
+      - not (sui_controller_dir_stat.stat.islnk | default(false))
+    fail_msg: "S-UI controller credential directory {{ sui_controller_dir }} must not be a symlink."
+    quiet: true
+
+- name: Ensure S-UI controller credential directory exists
+  ansible.builtin.file:
+    path: "{{ sui_controller_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: Check S-UI controller credential targets for symlinks
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  delegate_to: localhost
+  become: false
+  loop:
+    - "{{ sui_controller_dir }}/username"
+    - "{{ sui_controller_dir }}/password"
+    - "{{ sui_controller_dir }}/api_token"
+    - "{{ sui_login_artifact }}"
+  register: sui_credential_targets
+
+- name: Require S-UI controller credential targets are not symlinks
+  ansible.builtin.assert:
+    that:
+      - not (item.stat.islnk | default(false))
+    fail_msg: "Sensitive target {{ item.item }} must not be a symlink."
+    quiet: true
+  loop: "{{ sui_credential_targets.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Default new S-UI controller usernames to admin
+  ansible.builtin.copy:
+    dest: "{{ sui_controller_dir }}/username"
+    content: "admin\n"
+    force: false
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+
+- name: Load S-UI controller username
+  ansible.builtin.set_fact:
+    sui_username: "{{ lookup('file', sui_controller_dir + '/username') | trim }}"
+  no_log: true
+
+- name: Load or generate S-UI controller password
+  ansible.builtin.set_fact:
+    sui_password: "{{ lookup('password', sui_controller_dir + '/password length=32 chars=ascii_letters,digits') }}"
+  no_log: true
+
+- name: Restrict S-UI controller credential files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: file
+    mode: "0600"
+  loop:
+    - "{{ sui_controller_dir }}/username"
+    - "{{ sui_controller_dir }}/password"
+  delegate_to: localhost
+  become: false
+
+- name: Write S-UI panel login artifact
+  ansible.builtin.copy:
+    dest: "{{ sui_login_artifact }}"
+    content: "{{ sui_login_info | to_nice_json }}\n"
+    mode: "0600"
+  vars:
+    sui_login_info:
+      url: "https://{{ panel_hostname }}/app/"
+      username: "{{ sui_username }}"
+      password: "{{ sui_password }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Pull pinned S-UI image
+  community.docker.docker_image:
+    name: "{{ sui_image }}"
+    source: pull
+
+- name: Inspect S-UI container before bootstrap
+  community.docker.docker_container_info:
+    name: s-ui
+  register: sui_container_info
+
+- name: Record whether S-UI container was already running
+  ansible.builtin.set_fact:
+    sui_container_was_running: "{{ (sui_container_info.container.State.Running | default(false)) if (sui_container_info.exists | default(false)) else false }}"
+
+- name: Bootstrap S-UI controller credentials before first listener start
+  community.docker.docker_container:
+    name: s-ui-bootstrap
+    image: "{{ sui_image }}"
+    state: started
+    detach: false
+    cleanup: true
+    recreate: true
+    command_handling: correct
+    network_mode: none
+    entrypoint:
+      - /app/sui
+    command:
+      - admin
+      - -username
+      - "{{ sui_username }}"
+      - -password
+      - "{{ sui_password }}"
+    env:
+      SUI_DB_FOLDER: /app/db
+    volumes:
+      - "{{ sui_db_dir }}:/app/db"
+  register: sui_credential_bootstrap
+  no_log: true
+  when: not (sui_container_was_running | bool)
+
+- name: Configure S-UI loopback listeners and hostnames
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/files/sui_bootstrap.py {{ sui_db_path }} {{ panel_hostname }} {{ proxy_hostname }}"
+    executable: /usr/bin/python3
+  register: sui_listener_config
+  changed_when: "sui_listener_config.stdout | trim == 'changed'"
+
+- name: Ensure S-UI container is running with host networking
+  community.docker.docker_container:
+    name: s-ui
+    image: "{{ sui_image }}"
+    # The admin CLI initializes a fresh schema before the first version stamp.
+    # The image wrapper would mistake it for a pre-1.2 installation.
+    entrypoint: [/app/sui]
+    state: started
+    detach: true
+    restart_policy: unless-stopped
+    log_driver: json-file
+    log_options:
+      max-size: "10m"
+      max-file: "3"
+    network_mode: host
+    volumes:
+      - "{{ sui_db_dir }}:/app/db"
+      - "{{ sui_certs_dir }}:/certs:ro"
+      - "/usr/share/zoneinfo/{{ global_vars.timezone }}:/usr/share/zoneinfo/{{ global_vars.timezone }}:ro"
+    env:
+      TZ: "{{ global_vars.timezone }}"
+      SUI_DB_FOLDER: /app/db
+  register: sui_container_start
+
+- name: Restart S-UI after listener configuration changed
+  community.docker.docker_container:
+    name: s-ui
+    state: started
+    restart: true
+  when:
+    - sui_container_was_running | bool
+    - sui_listener_config is changed or sui_certs_changed or sui_fullchain_copy.changed or sui_privkey_copy.changed
+    - not (sui_container_start is changed)
+
+- name: Wait for local S-UI panel listener
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 2095
+    state: started
+    timeout: 60
+
+- name: Wait for local S-UI subscription listener
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 2096
+    state: started
+    timeout: 60
+
+- name: Authenticate to S-UI session API
+  ansible.builtin.uri:
+    url: "{{ sui_panel_base_url }}/api/login"
+    method: POST
+    headers:
+      Host: "{{ panel_hostname }}"
+      X-Requested-With: XMLHttpRequest
+    body_format: form-urlencoded
+    body:
+      user: "{{ sui_username }}"
+      pass: "{{ sui_password }}"
+    return_content: true
+    status_code: 200
+    use_proxy: false
+  register: sui_session_login
+  no_log: true
+  retries: 10
+  delay: 3
+  until: >
+    (sui_session_login.json.success | default(false))
+    and ((sui_session_login.cookies_string | default('')) | length > 0)
+
+- name: Require S-UI session authentication
+  ansible.builtin.assert:
+    that:
+      - (sui_session_login.json.success | default(false)) | bool
+      - ((sui_session_login.cookies_string | default('')) | length) > 0
+    fail_msg: "S-UI session login failed for the generated controller credentials."
+    quiet: true
+  no_log: true
+
+- name: Check for saved S-UI API token
+  ansible.builtin.stat:
+    path: "{{ sui_controller_dir }}/api_token"
+  delegate_to: localhost
+  become: false
+  register: sui_api_token_file
+
+- name: Initialize S-UI API token fact
+  ansible.builtin.set_fact:
+    sui_api_token: ""
+
+- name: Load saved S-UI API token
+  ansible.builtin.set_fact:
+    sui_api_token: "{{ lookup('file', sui_controller_dir + '/api_token') | trim }}"
+  no_log: true
+  when: sui_api_token_file.stat.exists
+
+- name: Test saved S-UI API token
+  ansible.builtin.uri:
+    url: "{{ sui_panel_base_url }}/apiv2/status?r=sbd,sys"
+    method: GET
+    headers:
+      Host: "{{ panel_hostname }}"
+      Token: "{{ sui_api_token }}"
+    return_content: true
+    status_code: 200
+    use_proxy: false
+  register: sui_api_probe
+  failed_when: false
+  no_log: true
+  when: sui_api_token | length > 0
+
+- name: Record whether saved S-UI API token is valid
+  ansible.builtin.set_fact:
+    sui_api_token_valid: "{{ ((((sui_api_probe | default({})).json | default({})).success | default(false)) | bool) }}"
+  no_log: true
+
+- name: Create S-UI API token for controller
+  ansible.builtin.uri:
+    url: "{{ sui_panel_base_url }}/api/addToken"
+    method: POST
+    headers:
+      Host: "{{ panel_hostname }}"
+      X-Requested-With: XMLHttpRequest
+      Cookie: "{{ sui_session_login.cookies_string }}"
+    body_format: form-urlencoded
+    body:
+      expiry: 0
+      desc: ansible-controller
+    return_content: true
+    status_code: 200
+    use_proxy: false
+  register: sui_token_create
+  no_log: true
+  when: not (sui_api_token_valid | bool)
+
+- name: Require S-UI API token creation
+  ansible.builtin.assert:
+    that:
+      - (sui_token_create.json.success | default(false)) | bool
+      - ((sui_token_create.json.obj | default('')) | length) > 0
+    fail_msg: "S-UI API token creation failed."
+    quiet: true
+  no_log: true
+  when: not (sui_api_token_valid | bool)
+
+- name: Use newly created S-UI API token
+  ansible.builtin.set_fact:
+    sui_api_token: "{{ sui_token_create.json.obj }}"
+  no_log: true
+  when: not (sui_api_token_valid | bool)
+
+- name: Persist S-UI API token outside git
+  ansible.builtin.copy:
+    dest: "{{ sui_controller_dir }}/api_token"
+    content: "{{ sui_api_token }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when: not (sui_api_token_valid | bool)
+
+- name: Require authenticated S-UI API health
+  ansible.builtin.uri:
+    url: "{{ sui_panel_base_url }}/apiv2/status?r=sbd,sys"
+    method: GET
+    headers:
+      Host: "{{ panel_hostname }}"
+      Token: "{{ sui_api_token }}"
+    return_content: true
+    status_code: 200
+    use_proxy: false
+  register: sui_api_health
+  no_log: true
+  retries: 12
+  delay: 5
+  until:
+    - sui_api_health.json.success | default(false) | bool
+    - sui_api_health.json.obj.sbd.running | default(false) | bool
+
+- name: Verify S-UI container healthcheck command
+  community.docker.docker_container_exec:
+    container: s-ui
+    argv:
+      - ./sui
+      - healthcheck
+  register: sui_container_health
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: sui_container_health.rc | default(1) == 0
+
+- name: Configure S-UI protocols
+  ansible.builtin.include_tasks: protocols.yml
+  tags: [protocols]

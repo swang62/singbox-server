@@ -1,0 +1,34 @@
+{
+	admin 127.0.0.1:2019
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{{ panel_hostname }}:443 {
+	tls /certs/fullchain.pem /certs/privkey.pem
+	@panel path /app /app/*
+	handle @panel {
+		reverse_proxy 127.0.0.1:2095
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+
+https://{{ proxy_hostname }}:443 {
+	tls /certs/fullchain.pem /certs/privkey.pem
+	handle /sub/{{ subscription_prefix }} {
+		rewrite * /sub/default
+		reverse_proxy 127.0.0.1:2096
+	}
+	handle_path /sub/{{ subscription_prefix }}/* {
+		rewrite * /sub{path}
+		reverse_proxy 127.0.0.1:2096
+	}
+	handle {
+		root /etc/caddy/site
+		file_server
+	}
+}

@@ -1,0 +1,277 @@
+---
+- name: Require controller ACME inputs
+  ansible.builtin.assert:
+    that:
+      - panel_hostname | default('') | length > 0
+      - proxy_hostname | default('') | length > 0
+      - (panel_hostname | default('')) != (proxy_hostname | default(''))
+      - lookup('env', 'CLOUDFLARE_API_TOKEN') | length > 0
+    fail_msg: "panel_hostname, proxy_hostname, and a controller CLOUDFLARE_API_TOKEN are required."
+    quiet: true
+
+- name: Resolve controller ACME settings
+  ansible.builtin.set_fact:
+    acme_storage_dir: "{{ acme_storage_dir | default((playbook_dir | dirname) ~ '/files') }}"
+    acme_cert_id: "{{ panel_hostname }}"
+    acme_contact_email: "{{ acme_email | default('admin@' ~ (panel_hostname.split('.')[1:] | join('.'))) }}"
+
+- name: Resolve controller ACME paths
+  ansible.builtin.set_fact:
+    acme_certificates_dir: "{{ acme_storage_dir }}/certificates"
+    acme_accounts_dir: "{{ acme_storage_dir }}/accounts"
+    acme_certificate_path: "{{ acme_storage_dir }}/certificates/{{ acme_cert_id }}.crt"
+    acme_private_key_path: "{{ acme_storage_dir }}/certificates/{{ acme_cert_id }}.key"
+
+- name: Check the controller lego client
+  ansible.builtin.command:
+    argv:
+      - lego
+      - --version
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: lego_version
+  changed_when: false
+  failed_when: false
+
+- name: Require lego v5 on the controller
+  ansible.builtin.assert:
+    that:
+      - lego_version.rc | default(1) == 0
+      - lego_version.stdout | default('') is search('lego version v?5\.')
+    fail_msg: "Install lego v5 on the controller (for example: brew install lego)."
+    quiet: true
+
+- name: Inspect controller ACME directories without following symlinks
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ acme_storage_dir }}"
+    - "{{ acme_certificates_dir }}"
+    - "{{ acme_accounts_dir }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: acme_directory_stats
+
+- name: Require real controller ACME directories
+  ansible.builtin.assert:
+    that:
+      - not (item.stat.islnk | default(false))
+      - not (item.stat.exists | default(false)) or (item.stat.isdir | default(false))
+    fail_msg: "Controller ACME path {{ item.item }} must be a real directory, not a symlink."
+    quiet: true
+  loop: "{{ acme_directory_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Create controller ACME storage directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ acme_storage_dir }}"
+    - "{{ acme_certificates_dir }}"
+    - "{{ acme_accounts_dir }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Inspect controller certificate and key paths before renewal
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ acme_certificate_path }}"
+    - "{{ acme_private_key_path }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: acme_paths_before
+
+- name: Require real controller certificate and key paths before renewal
+  ansible.builtin.assert:
+    that:
+      - not (item.stat.islnk | default(false))
+      - not (item.stat.exists | default(false)) or (item.stat.isreg | default(false))
+    fail_msg: "Controller ACME file {{ item.item }} must be a real file, not a symlink."
+    quiet: true
+  loop: "{{ acme_paths_before.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Record the controller certificate checksum before renewal
+  ansible.builtin.stat:
+    path: "{{ acme_certificate_path }}"
+    follow: false
+    get_checksum: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: acme_certificate_before
+
+- name: Obtain or renew the TLS certificate with DNS-01 on the controller
+  ansible.builtin.command:
+    argv:
+      - lego
+      - run
+      - --accept-tos
+      - --dns
+      - cloudflare
+      - --dns.propagation.wait
+      - 30s
+      - --email
+      - "{{ acme_contact_email }}"
+      - --key-type
+      - EC256
+      - --path
+      - "{{ acme_storage_dir }}"
+      - --force-cert-domains
+      - --domains
+      - "{{ panel_hostname }}"
+      - --domains
+      - "{{ proxy_hostname }}"
+  environment:
+    CLOUDFLARE_DNS_API_TOKEN: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  no_log: true
+  changed_when: false
+
+- name: Record the controller certificate checksum after renewal
+  ansible.builtin.stat:
+    path: "{{ acme_certificate_path }}"
+    follow: false
+    get_checksum: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: acme_certificate_after
+
+- name: Inspect the controller private key file after renewal
+  ansible.builtin.stat:
+    path: "{{ acme_private_key_path }}"
+    follow: false
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: acme_private_key_after
+
+- name: Require real controller certificate and private key files after renewal
+  ansible.builtin.assert:
+    that:
+      - acme_certificate_after.stat.exists | default(false)
+      - acme_certificate_after.stat.isreg | default(false)
+      - not (acme_certificate_after.stat.islnk | default(false))
+      - acme_private_key_after.stat.exists | default(false)
+      - acme_private_key_after.stat.isreg | default(false)
+      - not (acme_private_key_after.stat.islnk | default(false))
+      - (acme_private_key_after.stat.mode | default('')) == '0600'
+    fail_msg: "Controller ACME certificate and private key must be real files with the private key at mode 0600."
+    quiet: true
+
+- name: Expose certificate change status
+  ansible.builtin.set_fact:
+    sui_certs_changed: "{{ (acme_certificate_after.stat.checksum | default('')) != (acme_certificate_before.stat.checksum | default('')) }}"
+
+- name: Create the S-UI certificate directory
+  ansible.builtin.file:
+    path: /opt/s-ui/certs
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the full certificate chain for S-UI and Caddy
+  ansible.builtin.copy:
+    src: "{{ acme_certificate_path }}"
+    dest: /opt/s-ui/certs/fullchain.pem
+    owner: root
+    group: root
+    mode: "0644"
+  register: sui_fullchain_copy
+
+- name: Install the private key for S-UI and Caddy
+  ansible.builtin.copy:
+    src: "{{ acme_private_key_path }}"
+    dest: /opt/s-ui/certs/privkey.pem
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: sui_privkey_copy
+
+- name: Create the Caddy configuration directory
+  ansible.builtin.file:
+    path: /opt/s-ui/caddy
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the public homepage
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../clock/"
+    dest: /opt/s-ui/caddy/site/
+    directory_mode: "0755"
+    mode: "0644"
+
+- name: Install the Caddy reverse proxy configuration
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/templates/Caddyfile.j2"
+    dest: /opt/s-ui/caddy/Caddyfile
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: caddy_config
+
+- name: Deploy the Caddy TLS reverse proxy
+  community.docker.docker_container:
+    name: s-ui-caddy
+    image: "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+    state: started
+    detach: true
+    pull: false
+    network_mode: host
+    restart_policy: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    capabilities:
+      - NET_BIND_SERVICE
+    security_opts:
+      - no-new-privileges:true
+    volumes:
+      - /opt/s-ui/caddy:/etc/caddy:ro
+      - /opt/s-ui/certs:/certs:ro
+    tmpfs:
+      - /config
+      - /data
+      - /tmp
+
+- name: Reload Caddy for updated certificates or configuration
+  community.docker.docker_container_exec:
+    container: s-ui-caddy
+    argv:
+      - caddy
+      - reload
+      - --force
+      - --config
+      - /etc/caddy/Caddyfile
+      - --adapter
+      - caddyfile
+  register: caddy_reload
+  until: caddy_reload.rc | default(1) == 0
+  retries: 5
+  delay: 2
+  failed_when: caddy_reload.rc | default(1) != 0
+  changed_when: true
+  when: >-
+    sui_certs_changed | bool
+    or sui_fullchain_copy.changed
+    or sui_privkey_copy.changed
+    or caddy_config.changed

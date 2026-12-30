@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Compare local times around the world, find an hour that works for everyone and share a meeting time.">
+<title>Aike — World clock & time zone planner</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px system-ui,sans-serif;color:#142d30;background:#f8f8f3;--line:#d6dfd9;--accent:#006b57;--muted:#536862}
+body{margin:0 auto;max-width:1100px;padding:0 4% 32px}
+header,.flex,.actions,.brand,.city,.tools,footer{display:flex;align-items:center;gap:12px}
+header,.flex,.tools,footer{justify-content:space-between}
+header{padding:24px 0}
+.brand{font-size:1.45rem;font-weight:780;letter-spacing:-.06em;gap:8px}
+.brand span{font-size:.9rem;font-weight:500;letter-spacing:0;border-left:1px solid var(--line);padding-left:13px;margin-left:5px;color:var(--muted)}
+button,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:transparent;padding:10px 16px;border-radius:24px;font-size:.9rem;font-weight:600;cursor:pointer;min-height:42px}
+button:hover{background:#e2eee8}
+button:focus-visible,input:focus-visible{outline:3px solid #d37031;outline-offset:3px}
+button.primary{background:var(--accent);color:white;border-color:transparent}
+button.primary:hover{background:#004c3d}
+button.flat{border:0;padding:8px;color:var(--accent)}
+button.remove{font-size:1.25rem;color:var(--muted);width:42px;font-weight:400}
+button:disabled{opacity:.45;cursor:default}
+.view{position:relative;isolation:isolate;overflow:hidden;border-radius:22px;background:#153947;color:white;padding:42px 5% 62px}
+.view svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.view:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#0e273ef0,#10324d90 40%,transparent 77%);z-index:0}
+.view>div{position:relative}
+h1,h2,p{margin:0}
+h1{font-size:1rem;font-weight:550;display:flex;gap:10px;align-items:center}
+#status{font-size:.68rem;letter-spacing:.12em;color:#bdf9d9;text-transform:uppercase}
+#clock,.stamp{font-variant-numeric:tabular-nums;letter-spacing:-.055em;font-weight:520}
+#clock{font-size:5.5rem;line-height:1.22}
+#clock small{font-size:1.7rem;letter-spacing:0;margin-left:10px}
+#date{font-size:1rem;color:#eef7fa}
+.tools{padding:20px 0 28px}
+.track{flex:1;display:grid;gap:4px}
+.track div{display:flex;justify-content:space-between;color:var(--muted);font-size:.75rem}
+input[type=range]{margin:0;width:100%;accent-color:var(--accent);cursor:pointer;height:26px}
+.step{padding:0;width:42px;font-size:1.3rem}
+.section{padding-bottom:16px;border-bottom:1px solid var(--line)}
+h2{font-size:1.45rem;letter-spacing:-.045em}
+.city{padding:19px 0;border-bottom:1px solid var(--line);gap:18px}
+.orb{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:1.45rem;background:#ffebbe;color:#804410}
+.night{background:#e2e7f5;color:#34426d}
+.name{flex:1;min-width:0}
+.name strong{font-size:1.12rem;font-weight:630;overflow-wrap:anywhere}
+.sub,footer{font-size:.83rem;color:var(--muted);margin-top:4px}
+.stamp{font-size:2rem;text-align:right;white-space:nowrap}
+.hours{display:flex;gap:2px;width:32%;height:24px;align-items:center}
+.hours i{height:12px;flex:1;background:#cfd7e3;border-radius:2px}
+.hours .day{background:#eec476}
+.hours .work{background:#78bba6}
+.hours i:first-child{height:24px;outline:1px solid #103b35;outline-offset:1px}
+footer{padding-top:14px;flex-wrap:wrap}
+.legend{display:flex;gap:14px}
+.legend span:before{content:"";background:var(--dot);width:9px;height:9px;display:inline-block;border-radius:50%;margin-right:5px}
+dialog{width:min(440px,92%);border:1px solid var(--line);border-radius:20px;background:#fff;color:inherit;padding:22px}
+dialog::backdrop{background:#14293880}
+#search,#link{width:100%;padding:12px;border:1px solid #98ada6;border-radius:9px;margin:15px 0}
+#results{height:min(350px,50vh);overflow:auto}
+#results button{display:block;width:100%;border:0;text-align:left;border-radius:8px}
+#sharebox p{margin-top:12px;line-height:1.5}
+.right{text-align:right}
+@media(max-width:740px){
+  .hours,footer .legend,footer .hint,.brand span{display:none}
+  header{padding:16px 0}.actions{gap:5px}button{padding:9px 12px}
+  #clock{font-size:3.7rem}#clock small{font-size:1.1rem}
+  .view{padding:34px 6% 66px}.view:before{background:linear-gradient(90deg,#0e273ee8,#10324d70 70%,transparent)}
+  .view svg{width:140%;left:-34%}
+  .tools{gap:8px;flex-wrap:wrap}.track{min-width:42%}
+  .city{gap:9px}.stamp{font-size:1.56rem}.name strong{font-size:1rem}
+  .orb{width:34px;height:34px;font-size:1.1rem}
+  .sub{font-size:.76rem}.remove{margin-right:-6px}
+  h2{font-size:1.28rem}
+}
+@media(max-width:400px){.orb{display:none}#clock{font-size:3.15rem}.tools{gap:4px}.step{width:36px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="#006b57" stroke-width="2.2" aria-hidden="true"><circle cx="16" cy="16" r="14"/><ellipse cx="16" cy="16" rx="7" ry="14"/><path d="M2 16H30M5 8Q16 14 27 8M5 24Q16 18 27 24"/></svg>Aike<span>World clock</span></div>
+  <div class="actions"><button class="flat" id="format">12 hr</button><button id="share">Share time ↗</button></div>
+</header>
+<main>
+  <section class="view">
+    <svg viewBox="0 0 1000 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#476a9b"/><stop offset=".42" stop-color="#efa48b"/><stop offset=".69" stop-color="#ffd68a"/><stop offset="1" stop-color="#eb866e"/></linearGradient>
+        <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#ffca94"/><stop offset="1" stop-color="#708aa6"/></linearGradient>
+        <path id="pine" d="M0 0l-5 17h2l-6 16h4l-7 16h10v9h4v-9h10L5 33h4L3 17h2Z"/>
+      </defs>
+      <rect width="1000" height="300" fill="url(#sky)"/>
+      <circle cx="728" cy="131" r="54" fill="#fff2bd"/>
+      <g fill="#ffdcac" opacity=".6"><path d="M500 85q52-3 75-9t95 6l-33 3Zm276 22q95-13 126-6l-24 6Z"/><path d="M645 139l114-3 57 4H640Z"/></g>
+      <path fill="#ac7881" d="M0 113 310 82 468 142 536 115 601 142 625 130 692 165 735 158 813 121 835 130 932 78 1000 99V222H0Z"/>
+      <path fill="#715e7e" d="M0 80 332 131 446 90 489 117 525 126 574 157 610 162 684 196 800 178 856 145 889 141 965 102 1000 111V217H0Z"/>
+      <path fill="#43516c" d="M0 113 324 85 431 156 508 166 578 193 643 208 1000 208V240H0Z"/>
+      <path fill="url(#lake)" d="M0 208H1000V300H0Z"/>
+      <path fill="#ffe2a7" d="M667 209h124l-73 5 52 4-91 3 68 4-55 5 49 1-21 4 55 3-105 4 51-5-43-4 34-5-57-5 63-6Z"/>
+      <path fill="#2a4658" d="M1000 108 930 145 880 169 830 176 798 194 752 206 1000 213ZM0 96 324 146 401 192 503 213 576 232 343 239H0Z"/>
+      <path fill="#142f3f" d="M0 155 201 187 402 235 606 279 643 300H0ZM1000 180 884 219 854 240 813 249 768 277 699 300H1000Z"/>
+      <g fill="#142f3f" id="trees"></g>
+      <g stroke="#26394d" stroke-linecap="round" stroke-width="2" fill="none"><path d="M560 68q7-2 13 6 6-11 15-10M595 51q5-1 10 4 3-7 10-7M594 87q5-1 8 4 3-7 10-7"/></g>
+    </svg>
+    <div><h1><span id="local"></span><span id="status">Live</span></h1>
+      <div id="clock"></div><p id="date"></p>
+    </div>
+  </section>
+  <div class="tools">
+    <button class="step" id="back" aria-label="One hour earlier">−</button>
+    <div class="track"><input id="slider" type="range" aria-label="Hours from now" min="-12" max="24" value="0" step=".25"><div><span>−12h</span><span>+24h</span></div></div>
+    <button class="step" id="next" aria-label="One hour later">+</button>
+    <button id="now">Now</button>
+  </div>
+  <div class="flex section"><h2>Compare cities</h2><button class="primary" id="add">＋ Add city</button></div>
+  <div id="cities"></div>
+  <footer><span class="hint">Next 24 hours · local time in each city</span><div class="legend"><span style="--dot:#78bba6">9–5</span><span style="--dot:#eec476">Morning & evening</span><span style="--dot:#cfd7e3">Night</span></div></footer>
+</main>
+<dialog id="picker" aria-labelledby="picktitle">
+  <div class="flex"><h2 id="picktitle">Add a city</h2><button class="remove flat" aria-label="Close" onclick="this.closest('dialog').close()">×</button></div>
+  <input id="search" type="search" placeholder="Search cities or time zones" aria-label="Search cities or time zones" autofocus>
+  <div id="results"></div>
+</dialog>
+<dialog id="sharebox" aria-labelledby="sharetitle">
+  <div class="flex"><h2 id="sharetitle">Share this time</h2><button class="remove flat" aria-label="Close" onclick="this.closest('dialog').close()">×</button></div>
+  <p>Everyone who opens this link sees the same moment in their local time and the cities below.</p>
+  <input readonly id="link" aria-label="Meeting link"><button class="primary" id="copy">Copy link</button>
+</dialog>
+<noscript>Enable JavaScript to compare local times.</noscript>
+<script>
+const $ = id => document.getElementById(id);
+const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const label = zone => zone.split('/').pop().replaceAll('_',' ');
+const zones = new Map((Intl.supportedValuesOf?.('timeZone') || []).map(z=>[label(z),z]));
+const extras = {Hangzhou:'Asia/Shanghai',Nuremberg:'Europe/Berlin',Hillsboro:'America/Los_Angeles',Beijing:'Asia/Shanghai',Seattle:'America/Los_Angeles','San Francisco':'America/Los_Angeles',Boston:'America/New_York',Delhi:'Asia/Kolkata',Mumbai:'Asia/Kolkata',London:'Europe/London',Tokyo:'Asia/Tokyo','New York':'America/New_York',UTC:'UTC'};
+for(const entry of Object.entries(extras)) zones.set(...entry);
+const defaults = ['Hangzhou','Nuremberg','Hillsboro','New York','UTC'];
+const params = new URLSearchParams(location.hash.slice(1));
+let cities = params.getAll('city'), twelve = false;
+try {
+  if(!cities.length) cities = JSON.parse(localStorage.getItem('aike-cities')) || defaults;
+  twelve = localStorage.getItem('aike-format')==='12';
+} catch {cities=defaults}
+cities = [...new Set(cities.filter(c=>zones.has(c)))].slice(0,30);
+const timestamp = Number(params.get('at'));
+let selected = timestamp>0 && timestamp<4102444800000 ? timestamp : null;
+let base = Date.now();
+const hour = 3600000;
+const cache = new Map();
+function formatter(zone,options){
+  const key = zone+JSON.stringify(options);
+  if(!cache.has(key)) cache.set(key,new Intl.DateTimeFormat('en-US',{timeZone:zone,...options}));
+  return cache.get(key);
+}
+const time = zone => formatter(zone,{hour:'2-digit',minute:'2-digit',hourCycle:twelve?'h12':'h23'});
+const hourAt = (zone,at) => Number(formatter(zone,{hourCycle:'h23',hour:'2-digit'}).format(at));
+const cityDate = zone => formatter(zone,{weekday:'short',month:'short',day:'numeric'});
+const period = h => h>=9 && h<17?'work':h>=6 && h<21?'day':'night';
+$('local').textContent = label(local)+' · Your time';
+for(let i=0;i<56;i++){
+  const x=800+i*4, height=20+Math.sin(i*41)**2*(25+i*.75);
+  $('trees').insertAdjacentHTML('beforeend',`<use href="#pine" transform="translate(${x} ${268-i*1.55-height}) scale(${height/52})"/>`);
+}
+function render(){
+  const at=selected??Date.now();
+  $('status').textContent=selected?'Preview':'Live';
+  $('format').textContent=twelve?'24 hr':'12 hr';
+  $('clock').textContent=time(local).format(at);
+  $('date').textContent=formatter(local,{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(at);
+  $('slider').value=selected?(selected-base)/hour:0;
+  $('slider').setAttribute('aria-valuetext',new Date(at).toLocaleString());
+  $('now').disabled=!selected;
+  $('back').disabled=Number($('slider').value)<=-12;
+  $('next').disabled=Number($('slider').value)>=24;
+  $('cities').replaceChildren();
+  if(!cities.length) $('cities').textContent='Add a city to compare local times.';
+  for(const name of cities){
+    const zone=zones.get(name), night=period(hourAt(zone,at))==='night';
+    const row=document.createElement('div');
+    row.className='city';
+    row.innerHTML=`<span class="orb ${night?'night':''}" aria-hidden="true">${night?'☾':'☀'}</span>
+      <div class="name"><strong>${name}</strong><div class="sub"></div></div>
+      <div class="hours" aria-hidden="true"></div>
+      <div class="right"><div class="stamp"></div><div class="sub"></div></div>
+      <button class="remove flat" aria-label="Remove ${name}">×</button>`;
+    row.querySelector('.sub').textContent=formatter(zone,{timeZoneName:'shortOffset'}).formatToParts(at).find(p=>p.type==='timeZoneName').value.replace('GMT','UTC');
+    row.querySelector('.stamp').textContent=time(zone).format(at);
+    row.querySelector('.right .sub').textContent=cityDate(zone).format(at);
+    const strip=row.querySelector('.hours');
+    for(let i=0;i<24;i++){
+      const mark=document.createElement('i'), instant=at+i*hour;
+      mark.className=period(hourAt(zone,instant));
+      mark.title=time(zone).format(instant);
+      strip.append(mark);
+    }
+    row.querySelector('button').onclick=()=>{
+      cities=cities.filter(c=>c!==name);
+      save();
+      $('add').focus();
+    };
+    $('cities').append(row);
+  }
+  $('add').disabled=cities.length>=30;
+}
+function save(){
+  try{localStorage.setItem('aike-cities',JSON.stringify(cities))} catch {}
+  render();
+}
+function preview(offset){
+  if(!selected) base=Date.now();
+  selected=base+Math.max(-12,Math.min(24,offset))*hour;
+  render();
+}
+$('slider').oninput=e=>preview(Number(e.target.value));
+$('back').onclick=()=>preview(Number($('slider').value)-1);
+$('next').onclick=()=>preview(Number($('slider').value)+1);
+$('now').onclick=()=>{selected=null;history.replaceState(null,'',location.pathname);render()};
+$('format').onclick=()=>{
+  twelve=!twelve;
+  try{localStorage.setItem('aike-format',twelve?'12':'24')}catch{}
+  render();
+};
+function search(){
+  const term=$('search').value.trim().toLowerCase();
+  const matches=[...zones].filter(([city,z])=>!cities.includes(city) && (city+' '+z).toLowerCase().includes(term));
+  $('results').replaceChildren();
+  if(!matches.length) $('results').textContent='No matches. Try a nearby city in the same time zone.';
+  for(const [city,zone] of matches.slice(0,50)){
+    const button=document.createElement('button');
+    button.textContent=city+' · '+time(zone).format(selected??Date.now());
+    button.onclick=()=>{cities.push(city);save();$('picker').close()};
+    $('results').append(button);
+  }
+}
+$('add').onclick=()=>{$('search').value='';search();$('picker').showModal();$('search').focus()};
+$('search').oninput=search;
+$('search').onkeydown=e=>{
+  if(e.key==='Enter' && !e.isComposing){
+    e.preventDefault();
+    $('results').querySelector('button')?.click();
+  }
+};
+$('share').onclick=()=>{
+  const shared=new URLSearchParams({at:String(selected??Date.now())});
+  for(const city of cities) shared.append('city',city);
+  $('link').value=location.origin+location.pathname+'#'+shared;
+  $('copy').textContent='Copy link';
+  $('sharebox').showModal();
+};
+$('copy').onclick=async()=>{
+  $('link').select();
+  try{await navigator.clipboard.writeText($('link').value);$('copy').textContent='Copied'}
+  catch{$('copy').textContent='Select and copy above'}
+};
+render();
+let minute=Math.floor(Date.now()/60000);
+setInterval(()=>{
+  const current=Math.floor(Date.now()/60000);
+  if(!selected && current!==minute && !$('cities').contains(document.activeElement)){minute=current;render()}
+},1000);
+</script>
+</body>
+</html>

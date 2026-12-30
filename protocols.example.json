@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "certificate": {
+    "certificate_path": "/certs/fullchain.pem",
+    "key_path": "/certs/privkey.pem"
+  },
+  "tls_profiles": {
+    "reality": {
+      "reality": true,
+      "alpn": ["h2"]
+    },
+    "tls-tcp": {
+      "alpn": []
+    },
+    "tls-ws": {
+      "alpn": ["http/1.1"]
+    },
+    "tls-h3": {
+      "alpn": ["h3"]
+    }
+  },
+  "protocols": [
+    {
+      "name": "vless",
+      "type": "vless",
+      "tag": "vless",
+      "port": 8443,
+      "networks": ["tcp"],
+      "tls_profile": "reality",
+      "options": {}
+    },
+    {
+      "name": "vmess",
+      "type": "vmess",
+      "tag": "vmess",
+      "port": 8444,
+      "networks": ["tcp"],
+      "tls_profile": "tls-ws",
+      "options": {
+        "transport": {
+          "type": "ws",
+          "path": "/vmess"
+        }
+      }
+    },
+    {
+      "name": "trojan",
+      "type": "trojan",
+      "tag": "trojan",
+      "port": 9444,
+      "networks": ["tcp"],
+      "tls_profile": "tls-tcp",
+      "options": {}
+    },
+    {
+      "name": "anytls",
+      "type": "anytls",
+      "tag": "anytls",
+      "port": 9443,
+      "networks": ["tcp"],
+      "tls_profile": "tls-tcp",
+      "options": {}
+    },
+    {
+      "name": "hysteria2",
+      "type": "hysteria2",
+      "tag": "hysteria2",
+      "port": 9443,
+      "networks": ["udp"],
+      "tls_profile": "tls-h3",
+      "options": {}
+    },
+    {
+      "name": "snell",
+      "type": "snell",
+      "tag": "snell",
+      "port": 9445,
+      "networks": ["tcp"],
+      "tls_profile": null,
+      "options": {
+        "version": 6,
+        "mode": "default"
+      }
+    },
+    {
+      "name": "shadowsocks",
+      "type": "shadowsocks",
+      "tag": "shadowsocks",
+      "port": 9447,
+      "networks": ["tcp", "udp"],
+      "tls_profile": null,
+      "options": {
+        "method": "2022-blake3-aes-128-gcm"
+      }
+    }
+  ]
+}

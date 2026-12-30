@@ -1,0 +1,114 @@
+---
+- name: Resolve controller artifact paths
+  ansible.builtin.set_fact:
+    artifacts_dir: "{{ playbook_dir | dirname }}/files"
+    artifacts_key_source: "{{ global_vars.ssh_public_key_path | regex_replace('\\.pub$', '') | expanduser }}"
+    artifacts_subscription_source: /root/.config/singbox-server/subscription-url
+
+- name: Check controller artifact directory for symlink
+  ansible.builtin.stat:
+    path: "{{ artifacts_dir }}"
+    follow: false
+  delegate_to: localhost
+  become: false
+  register: artifacts_dir_stat
+
+- name: Require controller artifact directory is not a symlink
+  ansible.builtin.assert:
+    that:
+      - not (artifacts_dir_stat.stat.islnk | default(false))
+    fail_msg: "Controller artifact directory {{ artifacts_dir }} must not be a symlink."
+    quiet: true
+
+- name: Ensure controller artifact directory exists
+  ansible.builtin.file:
+    path: "{{ artifacts_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: Write connection addresses and direct DNS command
+  ansible.builtin.copy:
+    dest: "{{ artifacts_dir }}/connection.json"
+    content: "{{ connection_info | to_nice_json }}\n"
+    mode: "0600"
+  vars:
+    connection_info:
+      ipv4: "{{ server_public_ip }}"
+      ipv6: "{{ server_ipv6_address }}"
+      ssh: "ssh -i {{ artifacts_key_source | quote }} {{ ansible_user }}@{{ proxy_hostname }}"
+  delegate_to: localhost
+  become: false
+
+- name: Write controller instance ID metadata
+  ansible.builtin.copy:
+    dest: "{{ artifacts_dir }}/instance_id"
+    content: "{{ instance_id }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+
+- name: Check remote subscription URL file
+  ansible.builtin.stat:
+    path: "{{ artifacts_subscription_source }}"
+  register: artifacts_subscription_stat
+
+- name: Read remote subscription URL
+  ansible.builtin.slurp:
+    src: "{{ artifacts_subscription_source }}"
+  register: artifacts_subscription_remote
+  no_log: true
+  when: artifacts_subscription_stat.stat.exists
+
+- name: Initialize subscription URL artifacts
+  ansible.builtin.set_fact:
+    artifacts_subscription_url: ""
+    artifacts_subscription_url_json: ""
+    artifacts_subscription_url_clash: ""
+  no_log: true
+
+- name: Normalize remote subscription URL
+  ansible.builtin.set_fact:
+    artifacts_subscription_url: "{{ artifacts_subscription_remote.content | b64decode | trim }}"
+  no_log: true
+  when:
+    - artifacts_subscription_stat.stat.exists
+    - artifacts_subscription_remote.content is defined
+
+- name: Derive subscription URL variants
+  ansible.builtin.set_fact:
+    artifacts_subscription_url_json: "{{ artifacts_subscription_url ~ ('&' if '?' in artifacts_subscription_url else '?') ~ 'format=json' }}"
+    artifacts_subscription_url_clash: "{{ artifacts_subscription_url ~ ('&' if '?' in artifacts_subscription_url else '?') ~ 'format=clash' }}"
+  no_log: true
+  when: artifacts_subscription_url | length > 0
+
+- name: Write subscription URL artifact
+  ansible.builtin.copy:
+    dest: "{{ artifacts_dir }}/subscription-url"
+    content: "{{ artifacts_subscription_url }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when: artifacts_subscription_url | length > 0
+
+- name: Write JSON subscription URL artifact
+  ansible.builtin.copy:
+    dest: "{{ artifacts_dir }}/subscription-url.json"
+    content: "{{ artifacts_subscription_url_json }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when: artifacts_subscription_url | length > 0
+
+- name: Write Clash subscription URL artifact
+  ansible.builtin.copy:
+    dest: "{{ artifacts_dir }}/subscription-url.clash"
+    content: "{{ artifacts_subscription_url_clash }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+  when: artifacts_subscription_url | length > 0

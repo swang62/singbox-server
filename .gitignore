@@ -1,0 +1,17 @@
+.DS_Store
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.tfvars.json
+/files/
+/settings.json
+/protocols.json
+.env*
+*.pem
+*.key
+*.p12
+*.tfvars
+*.tfplan
+__pycache__/
+.ansible/
